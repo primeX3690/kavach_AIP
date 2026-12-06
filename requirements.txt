@@ -1,5 +1,9 @@
 cryptography>=42
-# optional production adapters:
+numpy>=1.26
+Pillow>=10
+websockets>=12,<17
+sgp4>=2.23,<3
+# optional production adapters (see requirements-integrations.txt):
 # nats-py
 # neo4j
 # hvac
