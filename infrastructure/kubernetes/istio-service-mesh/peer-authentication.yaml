@@ -1,0 +1,18 @@
+apiVersion: security.istio.io/v1beta1
+kind: PeerAuthentication
+metadata: {name: default, namespace: kavach}
+spec: {mtls: {mode: STRICT}}
+---
+# Only the gateway may be called from outside the mesh; backend services accept in-mesh callers only.
+apiVersion: security.istio.io/v1beta1
+kind: AuthorizationPolicy
+metadata: {name: deny-all, namespace: kavach}
+spec: {}
+---
+apiVersion: security.istio.io/v1beta1
+kind: AuthorizationPolicy
+metadata: {name: allow-gateway-to-ontology, namespace: kavach}
+spec:
+  selector: {matchLabels: {app: ontology-service}}
+  action: ALLOW
+  rules: [{from: [{source: {principals: ["cluster.local/ns/kavach/sa/gateway-service"]}}]}]

@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Detection",
+  "type": "object",
+  "properties": {
+    "sensor_id": {
+      "type": "string"
+    },
+    "domain": {
+      "type": "string"
+    },
+    "ts": {
+      "type": "number"
+    },
+    "lat": {
+      "type": "number"
+    },
+    "lon": {
+      "type": "number"
+    },
+    "cls": {
+      "type": "string"
+    },
+    "confidence": {
+      "type": "number"
+    },
+    "alt_m": {
+      "type": "number"
+    },
+    "pos_sigma_m": {
+      "type": "number"
+    },
+    "identifiers": {
+      "type": "object"
+    },
+    "classification": {
+      "type": "string"
+    },
+    "object_ref": {
+      "type": "string"
+    },
+    "detection_id": {
+      "type": "string"
+    },
+    "ingest_ts": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "sensor_id",
+    "domain",
+    "ts",
+    "lat",
+    "lon"
+  ]
+}

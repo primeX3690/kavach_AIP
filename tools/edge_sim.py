@@ -1,0 +1,68 @@
+"""Synthetic field-node demonstration and offline telemetry samples.
+
+Run after run_demo.py: python tools/edge_sim.py --hq http://127.0.0.1:8080
+"""
+from __future__ import annotations
+
+import os
+import time
+from typing import Any, Dict, List, Optional
+
+
+def offline_demo_records(now: Optional[float] = None) -> List[Dict[str, Any]]:
+    """Return fictional AIS/ADS-B-like records for an offline UI/pipeline demo."""
+    ts = time.time() if now is None else float(now)
+    return [
+        {"sensor_id": "demo-ais-1", "domain": "SEA", "ts": ts, "lat": 18.51, "lon": 72.83,
+         "cls": "VESSEL", "confidence": 0.9, "pos_sigma_m": 30.0,
+         "identifiers": {"mmsi": "419000900"}, "classification": "UNCLASSIFIED"},
+        {"sensor_id": "demo-adsb-1", "domain": "AIR", "ts": ts, "lat": 19.07, "lon": 72.87,
+         "cls": "AIRCRAFT", "confidence": 0.9, "pos_sigma_m": 60.0,
+         "identifiers": {"icao": "800abc", "callsign": "DEMO01"}, "classification": "UNCLASSIFIED"},
+    ]
+
+
+def main() -> None:
+    import argparse
+    import sys
+
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+    sys.path.insert(0, root)
+    import kavach_platform  # noqa: F401
+    from kavach_shared.crypto import Signer
+    from kavach_shared.schemas import Detection
+    from edge_sync import Outbox
+    from edge_ingestion import EdgeNode, HttpTransport, UdpLineReceiver, decode_nmea, encode_position_report
+    from edge_ingestion.node import send_udp
+
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--hq", default="http://127.0.0.1:8080")
+    ap.add_argument("--key", default=os.path.join(root, ".demo-data", "edge-demo-1.key"))
+    ap.add_argument("--db", default=os.path.join(root, ".demo-data", "edge-outbox.db"))
+    ap.add_argument("--count", type=int, default=60)
+    args = ap.parse_args()
+    with open(args.key, "rb") as key_file:
+        signer = Signer.from_private_bytes("edge-demo-1", key_file.read())
+    node = EdgeNode(Outbox(args.db, "edge-demo-1", signer), HttpTransport(args.hq.rstrip("/") + "/edge/ingest"))
+
+    def handle(line, addr):
+        record = decode_nmea(line)
+        node.on_detection(Detection("ais-edge-1", "SEA", time.time(), record["lat"], record["lon"],
+                                    "VESSEL", 0.9, pos_sigma_m=15, identifiers={"mmsi": record["mmsi"]}), priority=5)
+
+    receiver = UdpLineReceiver(handle)
+    receiver.start()
+    try:
+        lat, lon = 18.15, 72.70
+        for i in range(args.count):
+            send_udp(encode_position_report(419000900, lat + 0.0006 * i, lon + 0.0004 * i, 12.0, 30.0), receiver.port)
+            time.sleep(1.0)
+            if i % 5 == 4:
+                print("[edge] queued=%d acked_this_sync=%d" % (len(node.outbox.pending()), node.sync()))
+    finally:
+        receiver.stop()
+    print("[edge] final sync acked:", node.sync(), "still queued:", len(node.outbox.pending()))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Track",
+  "type": "object",
+  "properties": {
+    "track_id": {
+      "type": "string"
+    },
+    "domain": {
+      "type": "string",
+      "enum": [
+        "AIR",
+        "SEA",
+        "LAND",
+        "SPACE",
+        "CYBER",
+        "SIGINT",
+        "HUMINT",
+        "ORBITAL_SATELLITE",
+        "HIGH_ALTITUDE_TELEMETRY"
+      ]
+    },
+    "lat": {
+      "type": "number"
+    },
+    "lon": {
+      "type": "number"
+    },
+    "vel_n_mps": {
+      "type": "number"
+    },
+    "vel_e_mps": {
+      "type": "number"
+    },
+    "cls": {
+      "type": "string"
+    },
+    "confidence": {
+      "type": "number"
+    },
+    "status": {
+      "type": "string"
+    },
+    "first_ts": {
+      "type": "number"
+    },
+    "last_ts": {
+      "type": "number"
+    },
+    "hits": {
+      "type": "integer"
+    },
+    "pos_sigma_m": {
+      "type": "number"
+    },
+    "sensors": {
+      "type": "array"
+    },
+    "domains": {
+      "type": "array"
+    },
+    "identifiers": {
+      "type": "object"
+    },
+    "classification": {
+      "type": "string"
+    },
+    "origin_ingest_ts": {
+      "type": "number"
+    },
+    "altitude_km": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "velocity_kms": {
+      "type": [
+        "number",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "track_id",
+    "domain",
+    "lat",
+    "lon"
+  ]
+}

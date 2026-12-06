@@ -1,0 +1,10 @@
+# Air-gapped release: build on a connected build host, sign images (cosign), export to an offline bundle,
+# carry across the data diode / approved media, import to registry.airgap.local, then `kubectl apply`.
+name: release-bundle
+on: { workflow_dispatch: {} }
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: echo "build images -> cosign sign -> docker save -> sha256sum bundle (add real steps for your environment)"

@@ -1,0 +1,22 @@
+# TARGET TOPOLOGY: per-service images are not built yet. Today's supported runtime is the all-in-one platform (see Dockerfile.demo, docs/architecture_v3.md).
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: intelligence-service, namespace: kavach}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: intelligence-service}}
+  template:
+    metadata: {labels: {app: intelligence-service}}
+    spec:
+      securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+      containers:
+      - name: intelligence-service
+        image: registry.airgap.local/kavach/intelligence-service:0.3.0
+        ports: [{containerPort: 8004}]
+        env:
+        - {name: NATS_URL, value: "tls://nats.kavach.svc:4222"}
+        - {name: NEO4J_URI, value: "bolt+s://neo4j.kavach.svc:7687"}
+        - {name: VAULT_ADDR, value: "https://vault.kavach.svc:8200"}
+        securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+        resources: {requests: {cpu: 250m, memory: 256Mi}, limits: {cpu: "2", memory: 2Gi}}
+        readinessProbe: {httpGet: {path: /healthz, port: 8004}, periodSeconds: 5}

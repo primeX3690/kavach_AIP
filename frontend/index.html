@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kavach AIP - Common Operating Picture</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div id="login" class="overlay">
+  <form id="loginForm" autocomplete="off">
+    <h1>KAVACH AIP</h1>
+    <p class="muted">Authorised users only. All activity is logged.</p>
+    <input id="u" placeholder="Username" required>
+    <input id="p" type="password" placeholder="Password" required>
+    <input id="t" placeholder="6-digit MFA code" inputmode="numeric" maxlength="6" required>
+    <button type="submit">Sign in</button>
+    <div id="loginErr" class="err"></div>
+  </form>
+</div>
+
+<header>
+  <div class="brand">KAVACH AIP <span class="muted">Common Operating Picture</span></div>
+  <div id="who" class="muted"></div>
+  <div class="spacer"></div>
+  <div id="conn" class="pill off">offline</div>
+  <div id="clock" class="muted"></div>
+  <button id="logout" class="ghost">Sign out</button>
+</header>
+
+<main>
+  <aside id="left">
+    <h3>Layers</h3>
+    <label><input type="checkbox" data-dom="SEA" checked> Maritime (Navy)</label>
+    <label><input type="checkbox" data-dom="AIR" checked> Air (IAF)</label>
+    <label><input type="checkbox" data-dom="LAND" checked> Land (Army)</label>
+    <label><input type="checkbox" data-dom="INTEL" checked> Intel / SIGINT</label>
+    <label><input type="checkbox" data-dom="ORBITAL_SATELLITE" checked> Civil satellites</label>
+    <label><input type="checkbox" data-dom="HIGH_ALTITUDE_TELEMETRY" checked> High-altitude telemetry</label>
+    <label><input type="checkbox" id="showZones" checked> Zones</label>
+    <label><input type="checkbox" id="showTrails" checked> Trails</label>
+    <label><input type="checkbox" id="showTent"> Tentative tracks</label>
+    <button id="fit" class="ghost">Fit all</button>
+    <h3>Picture</h3>
+    <div id="counts" class="muted"></div>
+    <h3>Legend</h3>
+    <div class="muted small">&#9670; sea &nbsp; &#9650; air &nbsp; &#9632; land &nbsp; &#9679; intel<br>
+    magenta = satellite and ground track<br>rose = high-altitude telemetry<br>
+    red ring = critical alert<br>Symbols are simplified (MIL-STD-2525 set planned).</div>
+  </aside>
+
+  <section id="mapwrap"><canvas id="map"></canvas><div id="toast"></div><div id="coords" class="small muted"></div><div class="small muted" id="mapAttribution">Offline basemap: operator-supplied MBTiles</div></section>
+
+  <aside id="right">
+    <nav id="tabs">
+      <button data-tab="alerts" class="active">Events</button>
+      <button data-tab="entity">Entity</button>
+      <button data-tab="actions">Actions</button>
+      <button data-tab="ask">Ask</button>
+    </nav>
+    <div id="tab-alerts" class="tab"><h3 id="alertsHeading">Multi-Sensor Event Feed</h3><div id="alerts"></div></div>
+    <div id="tab-entity" class="tab hidden">
+      <div id="entityBody" class="muted">Select a contact on the map.</div>
+      <form id="actionForm" class="hidden">
+        <h4>Request action (human approval required)</h4>
+        <select id="aKind"><option>SENSOR_RETASK</option><option>ALERT_DISSEMINATE</option><option>REPORT_ESCALATE</option></select>
+        <textarea id="aWhy" placeholder="Justification (required)" rows="3"></textarea>
+        <button type="submit">Submit request</button>
+        <div id="aMsg" class="small"></div>
+      </form>
+    </div>
+    <div id="tab-actions" class="tab hidden"><div id="actionList"></div></div>
+    <div id="tab-ask" class="tab hidden">
+      <form id="askForm"><input id="q" placeholder="e.g. AIS dark vessels last 24 hours" autocomplete="off"><button type="submit">Ask</button></form>
+      <div class="small muted">Answers come only from stored data, filtered by your access. Try: <i>show all vessels</i>, <i>events in Restricted ALPHA (DEMO)</i>, <i>pichhle 2 ghante mein loitering jahaaz</i>.</div>
+      <div id="askOut"></div>
+    </div>
+  </aside>
+</main>
+<script src="/static/config.js"></script>\n<script src="/static/app.js"></script>
+</body>
+</html>

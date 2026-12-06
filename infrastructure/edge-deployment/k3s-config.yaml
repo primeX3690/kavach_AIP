@@ -1,0 +1,5 @@
+# /etc/rancher/k3s/config.yaml on the tactical node (offline install from pre-staged binaries/images)
+write-kubeconfig-mode: "0600"
+disable: [traefik, servicelb]
+secrets-encryption: true
+kubelet-arg: ["max-pods=40"]

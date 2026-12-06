@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Entity",
+  "type": "object",
+  "properties": {
+    "entity_id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "label": {
+      "type": "string"
+    },
+    "attrs": {
+      "type": "object"
+    },
+    "identifiers": {
+      "type": "object"
+    },
+    "classification": {
+      "type": "string"
+    },
+    "aliases": {
+      "type": "array"
+    }
+  },
+  "required": [
+    "entity_id",
+    "kind"
+  ]
+}

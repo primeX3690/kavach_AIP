@@ -1,0 +1,9 @@
+services:
+  edge-sync:
+    image: registry.airgap.local/kavach/edge-sync:0.2.0
+    restart: always
+    environment: { NODE_ID: edge-01, HQ_URL: "https://hq-gateway.kavach.local:8443", OUTBOX_DB: /var/lib/kavach/outbox.db }
+    volumes: ["/var/lib/kavach:/var/lib/kavach", "/etc/kavach/device-key:/etc/kavach/device-key:ro"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]

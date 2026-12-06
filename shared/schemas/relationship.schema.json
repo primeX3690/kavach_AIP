@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Relationship",
+  "type": "object",
+  "properties": {
+    "src": {
+      "type": "string"
+    },
+    "dst": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string"
+    },
+    "attrs": {
+      "type": "object"
+    },
+    "ts": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "src",
+    "dst",
+    "type"
+  ]
+}

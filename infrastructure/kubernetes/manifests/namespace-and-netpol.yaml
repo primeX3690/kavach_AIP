@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: Namespace
+metadata: {name: kavach, labels: {istio-injection: enabled}}
+---
+# Default deny; each service then gets explicit allow rules (add per-service policies as services stabilise).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: default-deny-all, namespace: kavach}
+spec: {podSelector: {}, policyTypes: [Ingress, Egress]}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-intra-namespace, namespace: kavach}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress: [{from: [{podSelector: {}}]}]
+  egress: [{to: [{podSelector: {}}]}, {ports: [{port: 53, protocol: UDP}]}]

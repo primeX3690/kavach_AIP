@@ -1,0 +1,5 @@
+.demo-data/
+__pycache__/
+*.pyc
+*.key
+demo_credentials.txt

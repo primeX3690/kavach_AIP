@@ -1,0 +1,8 @@
+# Install only when running gated real-service integration tests.
+nats-py>=2.9,<3
+neo4j>=5.26,<7
+minio>=7.2,<8
+hvac>=2.3,<3
+onnxruntime>=1.20,<2
+websockets>=12,<17
+sgp4>=2.23,<3
