@@ -3,7 +3,27 @@
   var $ = function (id) { return document.getElementById(id); };
   var token = null, me = null, es = null, clockOffset = 0;
   var entities = {}, zones = [], events = [], trails = {}, selected = null, serverTrail = [];
+  var intLayers = { swaths: [], geoint_alerts: [], socmint_reports: [] };
+  var replayMode = false, replayData = null, replayFrac = 1.0;
   var layerOn = { SEA: true, AIR: true, LAND: true, INTEL: true, ORBITAL_SATELLITE: true, HIGH_ALTITUDE_TELEMETRY: true };
+  var AFF_COLOR = { FRIEND: '#38bdf8', HOSTILE: '#ef4444', SUSPECT: '#f59e0b', NEUTRAL: '#22c55e', UNKNOWN: '#cbd5e1' };
+
+  function toMgrsQuick(lat, lon) {
+    if (lat < -80 || lat > 84) return 'UPS';
+    var bands = 'CDEFGHJKLMNPQRSTUVWX';
+    var zone = Math.max(1, Math.min(60, Math.floor((lon + 180) / 6) + 1));
+    var band = bands.charAt(Math.max(0, Math.min(19, Math.floor((lat + 80) / 8))));
+    var lon0 = (zone - 1) * 6 - 180 + 3;
+    var r = Math.PI / 180, a = 6378137.0, e2 = 0.00669437999;
+    var phi = lat * r, dl = (lon - lon0) * r;
+    var N = a / Math.sqrt(1 - e2 * Math.sin(phi) * Math.sin(phi));
+    var east = Math.round(500000 + 0.9996 * N * Math.cos(phi) * dl);
+    var north = Math.round(0.9996 * (a * (1 - e2 / 4) * phi));
+    if (north < 0) north += 10000000;
+    var eStr = String(Math.abs(east % 100000)).padStart(5, '0').slice(0, 4);
+    var nStr = String(Math.abs(north % 100000)).padStart(5, '0').slice(0, 4);
+    return (zone < 10 ? '0' : '') + zone + band + ' ' + eStr + ' ' + nStr;
+  }
   var TILE_URL = window.KAVACH_TILE_URL || 'http://127.0.0.1:8090/tiles/{z}/{x}/{y}.png';
   var tileCache = {}, view = { lat: 18.7, lon: 72.6, zoom: 9 };
   if (window.KAVACH_TILE_METADATA_URL) {
@@ -86,8 +106,9 @@
     var age = nowS() - e.last_ts, faded = e.status === 'LOST' || age > 120;
     ctx.globalAlpha = faded ? 0.35 : 1;
     ctx.fillStyle = e.status === 'TENTATIVE' ? '#94a3b8' :
-      (e.domain === 'AIR' ? '#a3e635' : e.domain === 'SEA' ? '#38bdf8' : e.domain === 'LAND' ? '#fbbf24' :
-        e.domain === 'ORBITAL_SATELLITE' ? '#e879f9' : e.domain === 'HIGH_ALTITUDE_TELEMETRY' ? '#fb7185' : '#c084fc');
+      (AFF_COLOR[e.affiliation] && e.affiliation !== 'UNKNOWN' ? AFF_COLOR[e.affiliation] :
+        (e.domain === 'AIR' ? '#a3e635' : e.domain === 'SEA' ? '#38bdf8' : e.domain === 'LAND' ? '#fbbf24' :
+          e.domain === 'ORBITAL_SATELLITE' ? '#e879f9' : e.domain === 'HIGH_ALTITUDE_TELEMETRY' ? '#fb7185' : '#c084fc'));
     ctx.strokeStyle = '#04202e'; ctx.lineWidth = 1;
     ctx.beginPath();
     if (e.domain === 'SEA') { ctx.moveTo(0, -7); ctx.lineTo(6, 0); ctx.lineTo(0, 7); ctx.lineTo(-6, 0); }
@@ -107,10 +128,38 @@
     }
     if (selected === e.entity_id) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(s.x, s.y, 16, 0, 7); ctx.stroke(); }
   }
+  function drawIntLayers() {
+    var geointEl = $('showGeoint'), socmintEl = $('showSocmint');
+    if (geointEl && geointEl.checked) {
+      (intLayers.swaths || []).forEach(function (sw) {
+        if (!sw.polygon || sw.polygon.length < 3) return;
+        ctx.beginPath();
+        sw.polygon.forEach(function (p, i) { var s = toScreen(p[0], p[1]); if (i) ctx.lineTo(s.x, s.y); else ctx.moveTo(s.x, s.y); });
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(232,121,249,0.08)'; ctx.fill();
+        ctx.strokeStyle = 'rgba(232,121,249,0.6)'; ctx.setLineDash([4, 4]); ctx.stroke(); ctx.setLineDash([]);
+      });
+      (intLayers.geoint_alerts || []).forEach(function (al) {
+        var s = toScreen(al.lat, al.lon);
+        ctx.strokeStyle = '#e879f9'; ctx.lineWidth = 2;
+        ctx.strokeRect(s.x - 6, s.y - 6, 12, 12);
+        if (view.zoom >= 8) { ctx.fillStyle = '#f0abfc'; ctx.font = '10px sans-serif'; ctx.fillText('GEOINT: ' + al.category, s.x + 8, s.y + 3); }
+      });
+    }
+    if (socmintEl && socmintEl.checked) {
+      (intLayers.socmint_reports || []).forEach(function (rp) {
+        var s = toScreen(rp.lat, rp.lon);
+        ctx.fillStyle = 'rgba(34,197,94,0.85)';
+        ctx.beginPath(); ctx.arc(s.x, s.y, 4, 0, 7); ctx.fill();
+        if (view.zoom >= 8) { ctx.fillStyle = '#86efac'; ctx.font = '10px sans-serif'; ctx.fillText('SOC: ' + (rp.categories ? rp.categories[0] : 'REPORT'), s.x + 6, s.y + 3); }
+      });
+    }
+  }
   function draw() {
     ctx.fillStyle = '#0b1118'; ctx.fillRect(0, 0, canvas.width, canvas.height);
-    drawTiles(); drawGrid(); drawZones();
-    var showTent = $('showTent').checked;
+    drawTiles(); drawGrid(); drawZones(); drawIntLayers();
+    var showTent = $('showTent').checked, predEl = $('showPred');
+    var showPred = !predEl || predEl.checked;
     Object.keys(entities).forEach(function (id) {
       var e = entities[id];
       if (!layerOn[layerOf(e)] || (e.status === 'TENTATIVE' && !showTent && selected !== id)) return;
@@ -120,8 +169,22 @@
         ctx.lineWidth = e.domain === 'ORBITAL_SATELLITE' ? 2 : 1; ctx.beginPath();
         trails[id].forEach(function (p, i) { var s = toScreen(p[0], p[1]); if (i) ctx.lineTo(s.x, s.y); else ctx.moveTo(s.x, s.y); }); ctx.stroke();
       }
-      var s = toScreen(e.lat, e.lon);
+      var lat = e.lat, lon = e.lon;
+      if (replayMode && replayData && replayData.tracks) {
+        var rt = replayData.tracks.filter(function (t) { return t.entity_id === id; })[0];
+        if (rt && rt.points && rt.points.length) {
+          var idx = Math.max(0, Math.min(rt.points.length - 1, Math.floor(replayFrac * (rt.points.length - 1))));
+          lat = rt.points[idx].lat; lon = rt.points[idx].lon;
+        }
+      }
+      var s = toScreen(lat, lon);
       if (s.x < -20 || s.y < -20 || s.x > canvas.width + 20 || s.y > canvas.height + 20) return;
+      if (showPred && e.predicted_waypoints && e.predicted_waypoints.length && !replayMode) {
+        ctx.strokeStyle = 'rgba(56,189,248,0.65)'; ctx.setLineDash([4, 3]); ctx.lineWidth = 1; ctx.beginPath();
+        ctx.moveTo(s.x, s.y);
+        e.predicted_waypoints.forEach(function (wp) { var ws = toScreen(wp.lat, wp.lon); ctx.lineTo(ws.x, ws.y); });
+        ctx.stroke(); ctx.setLineDash([]);
+      }
       if (e.speed_mps > 0.5) { var L = Math.min(40, 6 + e.speed_mps * 1.2), a = e.course_deg * Math.PI / 180; ctx.strokeStyle = 'rgba(214,226,238,0.6)'; ctx.beginPath(); ctx.moveTo(s.x, s.y); ctx.lineTo(s.x + Math.sin(a) * L, s.y - Math.cos(a) * L); ctx.stroke(); }
       symbol(e, s);
       if (view.zoom >= 9 || selected === id) { ctx.fillStyle = '#9fb3c8'; ctx.font = '11px sans-serif'; ctx.fillText(e.identifiers.mmsi || e.identifiers.icao || e.identifiers.callsign || e.track_id.slice(0, 8), s.x + 10, s.y - 8); }
@@ -138,7 +201,7 @@
   canvas.addEventListener('mousedown', function (ev) { drag = { x: ev.offsetX, y: ev.offsetY, lat: view.lat, lon: view.lon, moved: false }; canvas.style.cursor = 'grabbing'; });
   window.addEventListener('mouseup', function () { canvas.style.cursor = 'grab'; });
   canvas.addEventListener('mousemove', function (ev) {
-    var ll = toLatLon(ev.offsetX, ev.offsetY); $('coords').textContent = ll.lat.toFixed(4) + ', ' + ll.lon.toFixed(4) + '  z' + view.zoom.toFixed(1);
+    var ll = toLatLon(ev.offsetX, ev.offsetY); $('coords').textContent = ll.lat.toFixed(4) + ', ' + ll.lon.toFixed(4) + '  |  MGRS ' + toMgrsQuick(ll.lat, ll.lon) + '  z' + view.zoom.toFixed(1);
     if (!drag || !(ev.buttons & 1)) return;
     var dx = ev.offsetX - drag.x, dy = ev.offsetY - drag.y; if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
     var c = worldPx(drag.lat, drag.lon, view.zoom), n = toLatLonFrom(c.x - dx, c.y - dy); view.lat = n.lat; view.lon = n.lon; draw();
@@ -160,12 +223,86 @@
   }
   $('fit').onclick = fit;
   document.querySelectorAll('[data-dom]').forEach(function (c) { c.onchange = function () { layerOn[c.getAttribute('data-dom')] = c.checked; draw(); }; });
-  ['showZones', 'showTrails', 'showTent'].forEach(function (i) { $(i).onchange = draw; });
+  ['showZones', 'showTrails', 'showTent', 'showPred', 'showOsint', 'showGeoint', 'showSocmint'].forEach(function (i) { if ($(i)) $(i).onchange = draw; });
   document.querySelectorAll('#tabs button').forEach(function (b) { b.onclick = function () { showTab(b.getAttribute('data-tab')); }; });
   function showTab(name) {
     document.querySelectorAll('#tabs button').forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-tab') === name); });
-    document.querySelectorAll('.tab').forEach(function (t) { t.classList.add('hidden'); }); $('tab-' + name).classList.remove('hidden');
+    document.querySelectorAll('.tab').forEach(function (t) { t.classList.add('hidden'); });
+    if ($('tab-' + name)) $('tab-' + name).classList.remove('hidden');
     if (name === 'actions') loadActions();
+    if (name === 'graph' && selected) loadGraph(selected);
+  }
+  function loadGraph(eid) {
+    var box = $('graphBody'); if (!box) return;
+    clear(box); box.appendChild(el('div', 'muted', 'Loading multi-hop links for ' + eid + '...'));
+    api('GET', '/api/graph/' + encodeURIComponent(eid) + '?hops=2').then(function (r) {
+      clear(box);
+      if (!r.ok || !r.data.nodes || !r.data.nodes.length) { box.appendChild(el('div', 'muted', 'No linked entities found.')); return; }
+      box.appendChild(el('div', 'small muted', r.data.nodes.length + ' nodes, ' + r.data.edges.length + ' edges (2-hop)'));
+      r.data.nodes.forEach(function (n) {
+        box.appendChild(el('div', 'graphNode', '[hop ' + n.depth + '] ' + n.kind + ' — ' + (n.label || n.id) + ' (' + n.id + ')'));
+      });
+      if (r.data.edges.length) {
+        box.appendChild(el('h4', null, 'Relationships'));
+        r.data.edges.forEach(function (ed) {
+          box.appendChild(el('div', 'graphEdge', ed.src + ' --[' + ed.type + ']--> ' + ed.dst));
+        });
+      }
+    });
+  }
+  function loadIntLayers() {
+    api('GET', '/api/layers/int').then(function (r) { if (r.ok) { intLayers = r.data; draw(); } });
+  }
+  if ($('exportCot')) {
+    $('exportCot').onclick = function () {
+      fetch('/api/cot', { headers: token ? { Authorization: 'Bearer ' + token } : {} })
+        .then(function (r) { return r.text(); })
+        .then(function (xml) {
+          var blob = new Blob([xml], { type: 'application/xml' });
+          var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'kavach_cop.cot.xml'; a.click();
+        });
+    };
+  }
+  if ($('replayToggle')) {
+    $('replayToggle').onclick = function () {
+      replayMode = !replayMode;
+      $('replayToggle').textContent = replayMode ? 'Live' : 'Replay';
+      if (replayMode) {
+        api('GET', '/api/replay?since_s=3600').then(function (r) { if (r.ok) { replayData = r.data; draw(); } });
+      } else {
+        $('replayLabel').textContent = 'LIVE'; draw();
+      }
+    };
+  }
+  if ($('replaySlider')) {
+    $('replaySlider').oninput = function () {
+      replayFrac = Number($('replaySlider').value) / 100;
+      if (replayMode) { $('replayLabel').textContent = Math.round(replayFrac * 100) + '%'; draw(); }
+    };
+  }
+  if ($('genSitrep')) {
+    $('genSitrep').onclick = function () {
+      var out = $('askOut'); clear(out);
+      api('GET', '/api/sitrep?since_s=3600' + (selected ? '&focus=' + encodeURIComponent(selected) : '')).then(function (r) {
+        if (!r.ok) { out.appendChild(el('div', 'card', r.data.error || 'SITREP unavailable')); return; }
+        out.appendChild(el('div', 'small muted', 'Source: ' + r.data.source));
+        out.appendChild(el('pre', 'sitrep', r.data.sitrep));
+      });
+    };
+  }
+  if ($('pbDark')) {
+    $('pbDark').onclick = function () {
+      if (!selected) return;
+      api('POST', '/api/playbooks/trigger', { playbook_id: 'DARK_VESSEL_RF_RESPONSE', entity_id: selected, justification: 'Commander initiated from COP' })
+        .then(function (r) { toast(r.ok ? 'Playbook queued: ' + r.data.created_action_ids.length + ' approval(s) required.' : (r.data.error || 'failed')); });
+    };
+  }
+  if ($('pbSwarm')) {
+    $('pbSwarm').onclick = function () {
+      if (!selected) return;
+      api('POST', '/api/playbooks/trigger', { playbook_id: 'SWARM_JAMMING_RESPONSE', entity_id: selected, justification: 'Commander initiated from COP' })
+        .then(function (r) { toast(r.ok ? 'Playbook queued: ' + r.data.created_action_ids.length + ' approval(s) required.' : (r.data.error || 'failed')); });
+    };
   }
 
   // ---------- panels ----------
@@ -177,15 +314,19 @@
     var body = $('entityBody'); clear(body); var form = $('actionForm');
     var e = selected && entities[selected];
     if (!e) { body.textContent = 'Select a contact on the map.'; form.classList.add('hidden'); return; }
-    var t = el('table'), rows = [['Entity', e.entity_id], ['Identity', Object.keys(e.identifiers).map(function (k) { return k + ': ' + e.identifiers[k]; }).join(', ') || 'unidentified'],
-      ['Type', e.kind], ['Domain / owner', e.domain + ' / ' + e.unit], ['Status', e.status + ' (conf ' + e.confidence + ')'], ['Position', e.lat.toFixed(4) + ', ' + e.lon.toFixed(4)],
+    var t = el('table'), rows = [['Entity', e.entity_id], ['Affiliation', e.affiliation || 'UNKNOWN'],
+      ['Identity', Object.keys(e.identifiers).map(function (k) { return k + ': ' + e.identifiers[k]; }).join(', ') || 'unidentified'],
+      ['Type', e.kind], ['Domain / owner', e.domain + ' / ' + e.unit], ['Status', e.status + ' (conf ' + e.confidence + ')'],
+      ['Position', e.lat.toFixed(4) + ', ' + e.lon.toFixed(4)], ['MGRS Grid', e.mgrs || toMgrsQuick(e.lat, e.lon)],
       ['Speed / course', e.speed_mps + ' m/s / ' + e.course_deg + '\u00b0'], ['Sensors', e.sensors.join(', ')], ['Classification', e.classification], ['Last update', fmtT(e.last_ts)]];
-    if (e.altitude_km !== undefined && e.altitude_km !== null) rows.splice(6, 0, ['Altitude', e.altitude_km.toFixed(2) + ' km']);
-    if (e.velocity_kms !== undefined && e.velocity_kms !== null) rows.splice(7, 0, ['Velocity', e.velocity_kms.toFixed(3) + ' km/s']);
+    if (e.altitude_km !== undefined && e.altitude_km !== null) rows.splice(8, 0, ['Altitude', e.altitude_km.toFixed(2) + ' km']);
+    if (e.velocity_kms !== undefined && e.velocity_kms !== null) rows.splice(9, 0, ['Velocity', e.velocity_kms.toFixed(3) + ' km/s']);
     rows.forEach(function (r) { var tr = el('tr'); tr.appendChild(el('td', null, r[0])); tr.appendChild(el('td', null, r[1])); t.appendChild(tr); }); body.appendChild(t);
     var rel = events.filter(function (v) { return (v.entity_ids || []).indexOf(e.entity_id) >= 0; }).slice(0, 6);
     if (rel.length) { body.appendChild(el('h4', null, 'Recent alerts')); rel.forEach(function (v) { body.appendChild(alertNode(v, false)); }); }
-    form.classList.toggle('hidden', !(me.roles.indexOf('ANALYST') >= 0 || me.roles.indexOf('COMMANDER') >= 0 || me.roles.indexOf('SENSOR_OPERATOR') >= 0));
+    var canAct = me.roles.indexOf('ANALYST') >= 0 || me.roles.indexOf('COMMANDER') >= 0 || me.roles.indexOf('SENSOR_OPERATOR') >= 0;
+    form.classList.toggle('hidden', !canAct);
+    if ($('playbookBox')) $('playbookBox').classList.toggle('hidden', !canAct);
   }
   function alertNode(v, clickable) {
     var d = el('div', 'alert ' + v.severity); d.appendChild(el('b', null, v.type.replace(/_/g, ' '))); d.appendChild(el('span', null, v.summary)); d.appendChild(el('div', 't', fmtT(v.ts) + '  ' + v.severity));
@@ -268,7 +409,7 @@
       var s = r.data; me = s.me; clockOffset = s.now - Date.now() / 1000; zones = s.zones; entities = {}; trails = {}; events = s.events || [];
       s.entities.forEach(upsert); counts(); renderAlerts(); fit();
       $('who').textContent = me.user + ' | ' + me.roles.join(',') + ' | clearance ' + me.clearance + ' | scope ' + (me.units.join(',') || 'none');
-      $('login').classList.add('hidden'); connect(); resize();
+      $('login').classList.add('hidden'); connect(); loadIntLayers(); resize();
     });
   }
   function logout() { if (token) api('POST', '/api/logout'); token = null; if (es) es.close(); $('login').classList.remove('hidden'); $('loginErr').textContent = ''; }

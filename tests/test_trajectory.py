@@ -6,7 +6,40 @@ from kavach_shared.schemas import Track, Topics
 from kavach_shared.zones import Zone, ZoneRegistry
 from gateway_service.auth.abac import PolicyEngine
 from gateway_service.routes.action_center import ActionCenter
-from fusion_service.trajectory_estimator import CivilCorridorMonitor
+from fusion_service.trajectory_estimator import CivilCorridorMonitor, TrajectoryEstimator
+
+
+class TestTrajectoryEstimator(unittest.TestCase):
+    def test_predicts_15_30_60s_waypoints_for_moving_vessel_aircraft_and_drone(self):
+        est = TrajectoryEstimator()
+        for domain, cls, vn, ve, alt_km in [
+            ("SEA", "VESSEL", 5.0, 10.0, 0.0),
+            ("AIR", "AIRCRAFT", 120.0, 160.0, 9.0),
+            ("AIR", "UAV_DRONE", 10.0, 12.0, 0.15),
+        ]:
+            t = Track(track_id=f"T-{cls}", domain=domain, lat=18.50, lon=72.50,
+                      vel_n_mps=vn, vel_e_mps=ve, cls=cls, last_ts=100.0, altitude_km=alt_km, pos_sigma_m=20.0)
+            wps = est.observe(t)
+            self.assertEqual([w["horizon_s"] for w in wps], [15, 30, 60])
+            self.assertGreater(wps[0]["lat"], 18.50)
+            self.assertGreater(wps[0]["lon"], 72.50)
+            self.assertLess(wps[0]["uncertainty_radius_m"], wps[1]["uncertainty_radius_m"])
+            self.assertLess(wps[1]["uncertainty_radius_m"], wps[2]["uncertainty_radius_m"])
+            self.assertGreater(wps[0]["speed_mps"], 0.0)
+
+    def test_kalman_converges_on_constant_velocity_track(self):
+        from kavach_shared.geo import from_local_m, haversine_m
+        est = TrajectoryEstimator()
+        lat0, lon0, vn, ve = 18.50, 72.50, 10.0, 0.0
+        for step in range(10):
+            ts = 100.0 + step * 5.0
+            lat, lon = from_local_m(lat0, lon0, vn * (step * 5.0), 0.0)
+            wps = est.observe(Track(track_id="CV-1", domain="SEA", lat=lat, lon=lon,
+                                    vel_n_mps=vn, vel_e_mps=ve, cls="VESSEL", last_ts=ts, pos_sigma_m=10.0))
+        wp60 = wps[2]
+        true_lat, true_lon = from_local_m(lat0, lon0, vn * (9 * 5.0 + 60.0), 0.0)
+        err_m = haversine_m(wp60["lat"], wp60["lon"], true_lat, true_lon)
+        self.assertLess(err_m, 120.0)
 
 
 class TestCivilCorridorNotifications(unittest.TestCase):

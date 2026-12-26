@@ -136,3 +136,39 @@ class Scenario:
             if fix:
                 self._submit(normalize_generic, {"sensor_id": "df-net-1", "domain": "SIGINT", "ts": now, "lat": fix[0], "lon": fix[1], "cls": "UNKNOWN",
                                                  "confidence": 0.6, "pos_sigma_m": max(fix[2], 200.0), "identifiers": {}, "classification": "SECRET"})
+
+
+class IndianBorderMaritimeOps(Scenario):
+    """Indian Border / Maritime Multi-Domain Demo Scenario (100% synthetic & air-gapped).
+
+    Features:
+      - Dark vessel (AIS disabled mid-transit) near Restricted ALPHA
+      - Rogue low-altitude drone swarm operating with intermittent link jamming
+      - Overhead LEO satellite pass (injected via OrbitalTLE + GEOINT swath)
+      - Friendly Navy/IAF patrol assets and coastal power-grid substation correlation
+    """
+
+    def __init__(self, ingest, seed: int = 19, clock: Callable[[], float] = time.time):
+        super().__init__(ingest, seed=seed, clock=clock)
+        self.actors.extend([
+            Actor("ROGUE-DRONE-1", line(18.510, 72.460, 9.0, 14.0), [Sensor("radar-uav-1", 4, 15, "radar")],
+                  domain="AIR", cls="UAV_DRONE", ident={"drone_id": "ROGUE-UAV-01", "callsign": "ROGUE01", "affiliation": "HOSTILE", "swarm_id": "ROGUE-SWARM"},
+                  classification="SECRET", speed_mps=16.6),
+            Actor("ROGUE-DRONE-2", line(18.504, 72.468, 9.0, 13.5), [Sensor("radar-uav-1", 4, 15, "radar")],
+                  domain="AIR", cls="UAV_DRONE", ident={"drone_id": "ROGUE-UAV-02", "callsign": "ROGUE02", "affiliation": "HOSTILE", "swarm_id": "ROGUE-SWARM"},
+                  classification="SECRET", speed_mps=16.2),
+            Actor("INS DEMO PATROL", line(18.450, 72.520, 4.0, -3.0), [Sensor("ais-shore-1", 5, 10, "ais")],
+                  domain="SEA", cls="VESSEL", ident={"mmsi": "419000777", "callsign": "INDPAT1", "affiliation": "FRIEND"},
+                  classification="RESTRICTED", speed_mps=5.0),
+        ])
+
+
+SCENARIOS = {
+    "default": Scenario,
+    "indian_border_maritime_ops": IndianBorderMaritimeOps,
+}
+
+
+def build_scenario(name: str, ingest, seed: int = 7, clock: Callable[[], float] = time.time) -> Scenario:
+    cls = SCENARIOS.get(name, Scenario)
+    return cls(ingest, seed=seed, clock=clock)

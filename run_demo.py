@@ -23,7 +23,7 @@ from gateway_service.server import serve, make_ssl_context           # noqa: E40
 from gis_tile_server.server import Handler as TileHandler, MBTiles    # noqa: E402
 from edge_ingestion import OrbitalTLE                                 # noqa: E402
 from ingestion_service.live_feeds import LiveFeeds                    # noqa: E402
-from tools.scenario import DEMO_ZONES, Scenario                      # noqa: E402
+from tools.scenario import DEMO_ZONES, Scenario, build_scenario     # noqa: E402
 
 
 def start_tile_server(host, port, mbtiles_path):
@@ -41,6 +41,9 @@ def main():
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument("--scenario", default="indian_border_maritime_ops",
+                    choices=["default", "indian_border_maritime_ops"],
+                    help="synthetic multi-domain demo scenario")
     ap.add_argument("--no-sim", action="store_true", help="do not run the synthetic scenario")
     ap.add_argument("--no-tiles", action="store_true", help="do not start the bundled offline tile server")
     ap.add_argument("--tile-host", default="127.0.0.1")
@@ -81,9 +84,21 @@ def main():
     print(f"Credentials also saved to {cred_path}")
 
     if not a.no_sim:
-        sc = Scenario(s.ingest, a.seed)
+        sc = build_scenario(a.scenario, s.ingest, a.seed)
         orbital = OrbitalTLE()
         balloon_started = time.time()
+        # Seed offline Multi-INT layers (GEOINT change detections, SOCMINT chatter, Grid-OS substation)
+        if s.geoint:
+            s.geoint.ingest_demo_changes()
+        if s.socmint:
+            s.socmint.ingest_demo()
+        if s.grid_bridge:
+            s.grid_bridge.ingest_substation_alert({
+                "substation_id": "MUM-COAST-220", "name": "Mumbai Coastal 220kV (DEMO)",
+                "lat": 18.938, "lon": 72.835, "voltage_kv": 220.0, "load_pct": 88.0,
+                "frequency_hz": 49.72, "status": "DEGRADED", "severity": "WARN",
+                "summary": "Coastal substation voltage sag correlated with port drone activity",
+            })
 
         def loop():
             n = 0
@@ -94,8 +109,11 @@ def main():
                     n += 1
                     now = time.time()
                     if n % 10 == 0:
-                        for position in orbital.positions():
+                        orb_pos = orbital.positions()
+                        for position in orb_pos:
                             s.bus.publish(Topics.TRACK_UPDATED, Track.from_dict(position).to_dict())
+                        if s.geoint:
+                            s.geoint.ingest_orbital_positions(orb_pos)
                     balloon = Track(
                         track_id="DEMO-WX-BALLOON-1", domain="HIGH_ALTITUDE_TELEMETRY",
                         lat=min(18.55, 18.39 + 0.0015 * (n % 200)), lon=72.79 + 0.02 * (0.5 + 0.5 * math.sin(n / 40.0)),
@@ -109,7 +127,7 @@ def main():
                     if n % 5 == 0:
                         s.fusion.sweep(); s.detector.sweep()
         threading.Thread(target=loop, daemon=True).start()
-        print("Scenario running with fictional civil satellite and weather-balloon telemetry: dark vessel ~2 min, loitering ~1 min, rendezvous ~3 min, spoof ~2.5 min.")
+        print(f"Scenario '{a.scenario}' running (dark vessel, rogue drone swarm, LEO satellite swath, GEOINT, SOCMINT, Grid-OS).")
 
     if os.environ.get("ENABLE_LIVE_FEEDS", "").lower() == "true":
         def accept_live_detection(detection):

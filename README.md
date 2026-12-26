@@ -1,27 +1,50 @@
-# KAVACH AIP v0.3 — Multi-agency information-fusion and situational-awareness demonstrator
+# KAVACH AIP v0.4 — Air-Gapped Multi-Domain C4ISR & Information-Fusion Demonstrator
 
 Architecture, limits and roadmap: `docs/architecture_v3.md`.
+Verification & blockers status (`0 OPEN BLOCKERS`): `docs/FINAL_VERIFICATION_AND_BLOCKERS.md`.
 
 Proposed institutional scope and governance boundaries (including the three Services and other authorised organisations): `docs/MULTI_AGENCY_SCOPE_AND_GOVERNANCE.md`. This is a proposal, not evidence of agency adoption or integration.
 
+## What's Included in v0.4 (Air-Gapped C4ISR)
+- **Kinematic Trajectory Prediction & Tactical Standards**: CV+CA Kalman predictor (`15s`/`30s`/`60s` waypoints with uncertainty radius), pure-Python WGS84 Lat/Lon → MGRS converter (`shared/kavach_shared/geo.py`), MIL-STD affiliation styling (`Friend`, `Hostile`, `Suspect`, `Unknown`), and ATAK/TAK **Cursor-on-Target (CoT v2.0 XML)** export (`GET /api/cot`).
+- **Multi-Domain Ingestion (SwarmOS, Grid-OS, OSINT, GEOINT, SOCMINT)**:
+  - MAVLink/SwarmOS UDP+JSON parser & bridge (`edge_ingestion/mavlink_swarm.py`, `ingestion_service/swarm_bridge.py`).
+  - Grid-OS critical substation telemetry & alerts (`ingestion_service/grid_bridge.py`).
+  - Maritime/Air OSINT dark-gap & GPS spoof detector (`ingestion_service/maritime_air_osint.py`, `live_feeds.py`).
+  - GEOINT satellite swath polygons & SAR/Optical change-detection alerts (`ingestion_service/geoint_ingest.py`).
+  - SOCMINT ground reports with entity extraction & geospatial graph linking (`ingestion_service/socmint_ingest.py`).
+- **Dynamic Ontology & Governed Semantic Layer**:
+  - Multi-hop BFS/NetworkX Knowledge Graph traversal & entity resolution (`ontology_engine/graph_store.py`, `resolver.py`), including canonical `MissileTrack`, `LaunchSite`, and `OrbitalAsset` nodes.
+  - Deterministic Text-to-SQL semantic catalog (`ontology_engine/semantic_layer.py`) mapping `Concept`, `Mapping`, `Relationship`, `Metric`, and `Lineage` to SQL/TimescaleDB tables with explainable SQL & lineage attached to `/api/query`.
+- **Air-Gapped Tactical AI / RAG & Closed-Loop Playbooks**:
+  - `TacticalRAGEngine` with local Ollama / llama.cpp support + deterministic offline fallback (`GET /api/sitrep`).
+  - Automated cross-domain playbooks (`DARK_VESSEL_RF_RESPONSE`, `SWARM_JAMMING_RESPONSE`, `GRID_CYBER_PHYSICAL_RESPONSE`) requiring Human-in-the-Loop TOTP/RBAC approval (`GET /api/playbooks`, `POST /api/playbooks/trigger`).
+- **Multi-Tenant Mode Isolation**:
+  - `DEFENSE_MODE` (Army/Navy/Air Force/Intel): full visibility across missiles, satellites, SwarmOS, dark vessels, and border alerts.
+  - `CIVILIAN_SAFETY_MODE` (`police_analyst`): isolated view focused on SOCMINT ground reports, public-safety/crime-prevention anomalies, and Grid-OS alerts without exposing classified military assets.
+- **Unified COP Frontend & Offline PKI**:
+  - Toggleable Multi-INT layers, live MGRS coordinates, historical Replay/Time-Scrubber slider, Entity Relationship Graph drawer, CoT export, and SITREP/playbook controls.
+  - Offline PKI generator (`scripts/gen_airgapped_certs.py`) for self-signed Root CA, mTLS certs, JWT secret, and TOTP seed.
+
 ## 1. Run the tests (Python 3.10+, Node optional for the frontend smoke test)
 ```powershell
-cd kavach-aip
-pip install -r requirements.txt
 python -m pytest -q
 ```
-Expected: `127 passed` (includes offline-mocked adapter contracts and bundled MBTiles startup checks; this does not certify external services or ONNX model weights).
+Expected: `139 passed` (includes offline-mocked adapter contracts, bundled MBTiles startup checks, trajectory, MGRS/CoT, Multi-INT bridges, semantic layer, legacy ontology links, and `DEFENSE_MODE`/`CIVILIAN_SAFETY_MODE` isolation; this does not certify external Docker services or user-supplied ONNX model weights).
 
 ## 2. Run the live demo (synthetic data, dev only)
 ```powershell
-python run_demo.py            # prints demo users, passwords and TOTP secrets; open http://127.0.0.1:8080
-python tools/totp.py <secret> # 6-digit MFA code for a user (e.g. joint_commander)
-python tools/edge_sim.py      # in a second terminal: simulated field node -> signed store-and-forward -> HQ
+# Optional: generate offline Root CA, mTLS certs, JWT & TOTP secrets
+python scripts/gen_airgapped_certs.py --out .airgapped-pki --days 365
+
+python run_demo.py --scenario indian_border_maritime_ops --host 127.0.0.1 --port 8080
+python tools/totp.py <secret>                    # 6-digit MFA code for a user (e.g. joint_commander)
+python tools/edge_sim.py --hq http://127.0.0.1:8080 --swarm  # in a second terminal: simulated MAVLink/SwarmOS + AIS edge feed
 ```
-Log in as `joint_commander` (sees every force), `navy_analyst` (sea only), `iaf_analyst` (air only, SECRET), `duty_officer` (second approver), `auditor`.
-In ~3 minutes the scenario produces: non-cooperative contact, restricted-zone breaches, loitering, AIS-dark vessel (with RF cue fused), AIS spoofing,
-a rendezvous and a compound CRITICAL threat. Try the **Ask** tab: `AIS dark vessels last 24 hours`, `pichhle 1 ghante mein loitering jahaaz`.
-Request an action as an analyst, approve it as commander + duty officer (two-person rule). `ENGAGE`-style actions are refused by design.
+Log in as `joint_commander` (every force, `DEFENSE_MODE`), `navy_analyst` (sea only), `army_analyst` (land only), `iaf_analyst` (air only, SECRET), `intel_analyst` (SIGINT), `duty_officer` (second approver), `police_analyst` (`CIVILIAN_SAFETY_MODE` isolated view), or `auditor`.
+In ~3 minutes the `indian_border_maritime_ops` scenario produces: non-cooperative contact, restricted-zone breaches, loitering, AIS-dark vessel (with RF cue fused), AIS spoofing,
+rogue low-altitude drone swarm, coastal Grid-OS substation alert, overhead LEO satellite swath, GEOINT/SOCMINT layers, rendezvous, and a compound CRITICAL threat. Try the **Ask** tab: `AIS dark vessels last 24 hours`, `pichhle 1 ghante mein loitering jahaaz`, or click **Generate SITREP**.
+Request an action or closed-loop playbook as an analyst, approve it as commander + duty officer (two-person rule). `ENGAGE`-style actions are refused by design.
 
 ### Optional civil telemetry feeds
 

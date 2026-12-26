@@ -16,12 +16,12 @@ from kavach_shared.bus import Bus
 from kavach_shared.schemas import Topics
 from kavach_shared.zones import ZoneRegistry
 
-from .auth.abac import PolicyEngine, Resource, Subject
+from .auth.abac import PolicyEngine, Resource, Subject, tenant_mode_allows_item
 from .auth.identity import AuthError, TokenService, UserStore
 from .auth.rbac import role_allows
 from .cop import CommonOperatingPicture
 from .hub import Client, Hub
-from .routes.action_center import ActionCenter, ActionError
+from .routes.action_center import ActionCenter, ActionError, TACTICAL_PLAYBOOKS
 
 MAX_BODY = 1_000_000
 SECURITY_HEADERS = {"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
@@ -60,9 +60,11 @@ class RateLimiter:
 class GatewayApp:
     def __init__(self, bus: Bus, cop: CommonOperatingPicture, users: UserStore, tokens: TokenService, policy: PolicyEngine,
                  audit: AuditLog, actions: ActionCenter, executor, zones: ZoneRegistry, receiver=None,
-                 frontend_dir: Optional[str] = None, clock: Callable[[], float] = time.time, rate: Optional[RateLimiter] = None):
+                 frontend_dir: Optional[str] = None, clock: Callable[[], float] = time.time, rate: Optional[RateLimiter] = None,
+                 graph=None, rag=None, geoint=None, socmint=None):
         self.bus, self.cop, self.users, self.tokens, self.policy, self.audit = bus, cop, users, tokens, policy, audit
         self.actions, self.executor, self.zones, self.receiver = actions, executor, zones, receiver
+        self.graph, self.rag, self.geoint, self.socmint = graph, rag, geoint, socmint
         self.frontend_dir, self.clock = frontend_dir, clock
         self.rate = rate or RateLimiter(clock=clock)
         self.read_policy = PolicyEngine(None, set())          # un-audited fast path for bulk reads; one audit line per API call instead
@@ -76,6 +78,8 @@ class GatewayApp:
 
     # ---------------- access helpers ----------------
     def _visible(self, s: Subject, item: Dict[str, Any]) -> bool:
+        if not tenant_mode_allows_item(getattr(s, "mode", "DEFENSE_MODE"), item):
+            return False
         if "severity" in item and "summary" in item:                       # an event
             res = self.cop.event_resource(item)
             perm, rid = "event:read", item.get("event_id", "?")
@@ -173,6 +177,67 @@ class GatewayApp:
             return Response(200, b"", {"Content-Type": "text/event-stream", "Cache-Control": "no-cache"}, stream=c)
         if method == "GET" and p == "/api/zones":
             return jresp(200, [z.to_dict() for z in self.zones.zones.values()])
+        if method == "GET" and p == "/api/cot":
+            ents = [e for e in self.cop.entities() if self._visible(subject, e)]
+            xml_body = self.cop.export_cot_xml(ents)
+            self.audit.record(subject.user_id, "EXPORT_COT", "cop", "ALLOW", {"entities": len(ents)})
+            return Response(200, xml_body.encode("utf-8"), {"Content-Type": "application/xml; charset=utf-8"})
+        if method == "GET" and p.startswith("/api/graph/"):
+            eid = urllib.parse.unquote(p[len("/api/graph/"):])
+            hops = max(1, min(4, int(qs.get("hops", ["2"])[0])))
+            if self.graph is None or not hasattr(self.graph, "k_hop_subgraph"):
+                return jresp(200, {"center": eid, "hops": hops, "nodes": [], "edges": []})
+            sg = self.graph.k_hop_subgraph(eid, max_hops=hops)
+            if subject.mode == "CIVILIAN_SAFETY_MODE":
+                allowed_nodes = [n for n in sg.get("nodes", []) if tenant_mode_allows_item(subject.mode, n)]
+                allowed_ids = {n["id"] for n in allowed_nodes}
+                sg = {
+                    "center": eid,
+                    "hops": hops,
+                    "nodes": allowed_nodes,
+                    "edges": [e for e in sg.get("edges", []) if e["src"] in allowed_ids and e["dst"] in allowed_ids],
+                }
+            return jresp(200, sg)
+        if method == "GET" and p == "/api/layers/int":
+            is_civ = subject.mode == "CIVILIAN_SAFETY_MODE"
+            return jresp(200, {
+                "swaths": [] if is_civ else (list(self.geoint.swaths.values()) if self.geoint else []),
+                "geoint_alerts": [] if is_civ else (list(self.geoint.change_alerts[-50:]) if self.geoint else []),
+                "socmint_reports": list(self.socmint.reports[-50:]) if self.socmint else [],
+            })
+        if method == "GET" and p == "/api/sitrep":
+            if self.rag is None:
+                return jresp(503, {"error": "RAG engine not configured"})
+            since_s = min(float(qs.get("since_s", ["3600"])[0]), 30 * 86400)
+            focus = qs.get("focus", [None])[0]
+            res = self.rag.generate_sitrep(lambda item: self._visible(subject, item), since_s=since_s, focus_entity_id=focus)
+            self.audit.record(subject.user_id, "SITREP", "aip", "ALLOW", {"source": res.get("source")})
+            return jresp(200, res)
+        if method == "GET" and p == "/api/playbooks":
+            return jresp(200, TACTICAL_PLAYBOOKS)
+        if method == "POST" and p == "/api/playbooks/trigger":
+            d = self._json(body)
+            ent = self.cop.entity(str(d.get("entity_id", "")))
+            if not ent or not self._visible(subject, ent):
+                return jresp(404, {"error": "entity not found"})
+            res = Resource(ent["entity_id"], ent["classification"], set(), ent["unit"])
+            rids = self.actions.trigger_playbook(
+                subject, str(d.get("playbook_id", "")), ent["entity_id"],
+                str(d.get("justification", "Automated threat playbook"))[:200], res,
+            )
+            for rid in rids:
+                self._action_res[rid] = res
+            return jresp(201, {"playbook_id": d.get("playbook_id"), "created_action_ids": rids})
+        if method == "GET" and p == "/api/replay":
+            since_s = min(float(qs.get("since_s", ["3600"])[0]), 30 * 86400)
+            ents = [e for e in self.cop.entities() if self._visible(subject, e)]
+            snapshots = []
+            for e in ents:
+                pts = self.cop.history(e["key"], now - since_s)
+                if pts:
+                    snapshots.append({"entity_id": e["entity_id"], "kind": e["kind"], "domain": e["domain"],
+                                      "affiliation": e.get("affiliation", "UNKNOWN"), "points": pts[-120:]})
+            return jresp(200, {"now": now, "since_s": since_s, "tracks": snapshots})
         if method == "GET" and p.startswith("/api/history/"):
             ent = self.cop.entity(urllib.parse.unquote(p[len("/api/history/"):]))
             if not ent or not self._visible(subject, ent):
@@ -183,7 +248,7 @@ class GatewayApp:
             q = str(self._json(body).get("q", ""))[:500]
             if not role_allows(subject.roles, "track:read"):
                 return jresp(403, {"error": "forbidden"})
-            res = self.executor.execute(q, lambda item: self._visible(subject, item))
+            res = self.executor.execute(q, lambda item: self._visible(subject, item), mode=subject.mode)
             self.audit.record(subject.user_id, "QUERY", "aip", "ALLOW" if res.get("ok") else "DENY",
                               {"q": q, "intent": res.get("intent"), "n": len(res.get("results", [])), "planner": res.get("planner")})
             return jresp(200, res)
@@ -225,7 +290,7 @@ class GatewayApp:
 
     def _me(self, s: Subject) -> Dict[str, Any]:
         return {"user": s.user_id, "roles": sorted(s.roles), "clearance": s.clearance, "units": sorted(s.units),
-                "compartments": sorted(s.compartments)}
+                "compartments": sorted(s.compartments), "mode": getattr(s, "mode", "DEFENSE_MODE")}
 
     def _edge_ingest(self, body: bytes) -> Response:
         if self.receiver is None:

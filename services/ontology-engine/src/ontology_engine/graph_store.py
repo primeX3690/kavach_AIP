@@ -1,7 +1,8 @@
 """Graph storage. InMemoryGraph for tests/dev; Neo4jGraph for production (TLS, see config/neo4j-tls.conf)."""
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Tuple
+from collections import deque
+from typing import Any, Dict, List, Optional, Tuple
 
 from kavach_shared.geo import haversine_m
 from kavach_shared.schemas import Entity, Relationship
@@ -14,12 +15,20 @@ class GraphStore:
     def relationships(self, entity_id: str) -> List[Relationship]: raise NotImplementedError
     def merge_entities(self, keep: str, drop: str) -> None: raise NotImplementedError
     def near(self, lat: float, lon: float, radius_m: float, exclude: Optional[str] = None) -> List[Entity]: raise NotImplementedError
+    def k_hop_subgraph(self, entity_id: str, max_hops: int = 2, max_nodes: int = 50) -> Dict[str, Any]: raise NotImplementedError
+    def find_path(self, src_id: str, dst_id: str, max_hops: int = 4) -> List[str]: raise NotImplementedError
 
 
 class InMemoryGraph(GraphStore):
     def __init__(self):
         self.entities: Dict[str, Entity] = {}
         self._rels: Dict[Tuple[str, str, str], Relationship] = {}
+        self._nx = None
+        try:
+            import networkx as nx  # type: ignore
+            self._nx = nx.MultiDiGraph()
+        except ImportError:
+            self._nx = None
 
     def upsert_entity(self, e: Entity) -> None:
         cur = self.entities.get(e.entity_id)
@@ -30,12 +39,16 @@ class InMemoryGraph(GraphStore):
             cur.kind = e.kind if e.kind != "UNKNOWN" else cur.kind
         else:
             self.entities[e.entity_id] = e
+        if self._nx is not None:
+            self._nx.add_node(e.entity_id, kind=self.entities[e.entity_id].kind, label=self.entities[e.entity_id].label)
 
     def get_entity(self, entity_id: str) -> Optional[Entity]:
         return self.entities.get(entity_id)
 
     def add_relationship(self, r: Relationship) -> None:
         self._rels[(r.src, r.dst, r.type)] = r          # idempotent
+        if self._nx is not None:
+            self._nx.add_edge(r.src, r.dst, key=r.type, type=r.type, ts=r.ts, attrs=r.attrs)
 
     def relationships(self, entity_id: str) -> List[Relationship]:
         return [r for r in self._rels.values() if entity_id in (r.src, r.dst)]
@@ -54,6 +67,11 @@ class InMemoryGraph(GraphStore):
             if s2 != t2:
                 r.src, r.dst = s2, t2
                 self._rels[(s2, t2, ty)] = r
+        if self._nx is not None and drop in self._nx:
+            self._nx.remove_node(drop)
+            for r in self._rels.values():
+                if keep in (r.src, r.dst):
+                    self._nx.add_edge(r.src, r.dst, key=r.type, type=r.type, ts=r.ts, attrs=r.attrs)
 
     def near(self, lat, lon, radius_m, exclude=None):
         out = []
@@ -63,6 +81,68 @@ class InMemoryGraph(GraphStore):
             if haversine_m(lat, lon, e.attrs["lat"], e.attrs["lon"]) <= radius_m:
                 out.append(e)
         return out
+
+    def k_hop_subgraph(self, entity_id: str, max_hops: int = 2, max_nodes: int = 50) -> Dict[str, Any]:
+        """BFS multi-hop link analysis subgraph centered on entity_id."""
+        if entity_id not in self.entities:
+            return {"center": entity_id, "nodes": [], "edges": []}
+        visited = {entity_id: 0}
+        queue: deque[Tuple[str, int]] = deque([(entity_id, 0)])
+        edges: List[Dict[str, Any]] = []
+        seen_edges = set()
+        while queue and len(visited) < max_nodes:
+            cur, depth = queue.popleft()
+            if depth >= max_hops:
+                continue
+            for r in self.relationships(cur):
+                ek = (r.src, r.dst, r.type)
+                if ek not in seen_edges:
+                    seen_edges.add(ek)
+                    edges.append({"src": r.src, "dst": r.dst, "type": r.type, "attrs": dict(r.attrs), "ts": r.ts})
+                nxt = r.dst if r.src == cur else r.src
+                if nxt not in visited and len(visited) < max_nodes:
+                    visited[nxt] = depth + 1
+                    queue.append((nxt, depth + 1))
+        nodes = []
+        for nid, depth in visited.items():
+            e = self.entities.get(nid)
+            if e:
+                nodes.append({
+                    "id": e.entity_id, "kind": e.kind, "label": e.label,
+                    "depth": depth, "classification": e.classification,
+                    "lat": e.attrs.get("lat"), "lon": e.attrs.get("lon"),
+                })
+        return {"center": entity_id, "hops": max_hops, "nodes": nodes, "edges": edges}
+
+    def find_path(self, src_id: str, dst_id: str, max_hops: int = 4) -> List[str]:
+        """Shortest undirected path between two entities (uses NetworkX when installed, else BFS)."""
+        if src_id not in self.entities or dst_id not in self.entities:
+            return []
+        if src_id == dst_id:
+            return [src_id]
+        if self._nx is not None:
+            import networkx as nx  # type: ignore
+            try:
+                ug = self._nx.to_undirected()
+                p = nx.shortest_path(ug, src_id, dst_id)
+                return p if len(p) - 1 <= max_hops else []
+            except (nx.NetworkXNoPath, nx.NodeNotFound):
+                return []
+        queue: deque[List[str]] = deque([[src_id]])
+        seen = {src_id}
+        while queue:
+            path = queue.popleft()
+            if len(path) - 1 >= max_hops:
+                continue
+            cur = path[-1]
+            for r in self.relationships(cur):
+                nxt = r.dst if r.src == cur else r.src
+                if nxt == dst_id:
+                    return path + [nxt]
+                if nxt not in seen:
+                    seen.add(nxt)
+                    queue.append(path + [nxt])
+        return []
 
 
 class Neo4jGraph(GraphStore):

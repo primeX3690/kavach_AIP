@@ -62,6 +62,7 @@ class UserRecord:
     compartments: Set[str] = field(default_factory=set)
     units: Set[str] = field(default_factory=set)
     disabled: bool = False
+    mode: str = "DEFENSE_MODE"
 
 
 _DUMMY = hash_password("not-a-real-user")
@@ -75,14 +76,14 @@ class UserStore:
         self._fail: Dict[str, Any] = {}
 
     def add(self, username: str, password: str, roles: Set[str], clearance: str = "RESTRICTED", compartments: Optional[Set[str]] = None,
-            units: Optional[Set[str]] = None) -> str:
+            units: Optional[Set[str]] = None, mode: str = "DEFENSE_MODE") -> str:
         secret = new_totp_secret()
-        self.users[username] = UserRecord(username, hash_password(password), secret, set(roles), clearance, set(compartments or ()), set(units or ()))
+        self.users[username] = UserRecord(username, hash_password(password), secret, set(roles), clearance, set(compartments or ()), set(units or ()), mode=mode)
         return secret
 
     def subject(self, username: str) -> Subject:
         u = self.users[username]
-        return Subject(u.username, set(u.roles), u.clearance, set(u.compartments), set(u.units), mfa_verified=True)
+        return Subject(u.username, set(u.roles), u.clearance, set(u.compartments), set(u.units), mfa_verified=True, mode=u.mode)
 
     def authenticate(self, username: str, password: str, code: str) -> Subject:
         now = self.clock()

@@ -23,9 +23,9 @@ from kavach_shared.zones import ZoneRegistry                                    
 from fusion_service import FusionService                                            # noqa: E402
 from ontology_engine import OntologyService                                         # noqa: E402
 from intelligence_service import AnomalyDetector, AnomalyConfig, RouteRegistry      # noqa: E402
-from intelligence_service.aip import RuleBasedPlanner, QueryExecutor                # noqa: E402
+from intelligence_service.aip import RuleBasedPlanner, QueryExecutor, TacticalRAGEngine  # noqa: E402
 from storage_service import TrackHistory, StorageService                            # noqa: E402
-from ingestion_service import IngestionPipeline, normalize_generic                  # noqa: E402
+from ingestion_service import IngestionPipeline, normalize_generic, SwarmOSBridge, GridOSBridge, GeointIngester, SocmintIngester  # noqa: E402
 from edge_sync import HQReceiver, SqliteSeen                                        # noqa: E402
 from gateway_service import (ActionCenter, CommonOperatingPicture, GatewayApp, PolicyEngine, TokenService, UserStore)  # noqa: E402
 
@@ -50,6 +50,11 @@ class Stack:
     app: GatewayApp
     ingest_signer: Signer
     audit_signer: Signer
+    rag: Optional[TacticalRAGEngine] = None
+    swarm_bridge: Optional[SwarmOSBridge] = None
+    grid_bridge: Optional[GridOSBridge] = None
+    geoint: Optional[GeointIngester] = None
+    socmint: Optional[SocmintIngester] = None
 
     @property
     def lock(self):
@@ -90,6 +95,13 @@ def build(bus: Optional[Bus] = None, zones: Optional[ZoneRegistry] = None, clock
         audit.record("hq-ingest", "EDGE_DETECTION", env["node_id"], "OK" if ok else "SKIPPED", {"seq": env["seq"], "sensor": det.get("sensor_id")})
 
     receiver = HQReceiver(trust, audit=audit, seen=SqliteSeen(seen_path) if seen_path else None, handlers={"detection": on_detection})
-    app = GatewayApp(bus, cop, users, tokens, policy, audit, actions, executor, zones, receiver, frontend_dir, clock)
+    rag = TacticalRAGEngine(cop, graph=ontology.graph, clock=clock)
+    swarm_bridge = SwarmOSBridge(bus, ingest=ingest, graph=ontology.graph)
+    grid_bridge = GridOSBridge(bus, graph=ontology.graph)
+    geoint = GeointIngester(bus=bus, graph=ontology.graph)
+    socmint = SocmintIngester(bus=bus, graph=ontology.graph)
+    app = GatewayApp(bus, cop, users, tokens, policy, audit, actions, executor, zones, receiver, frontend_dir, clock,
+                     graph=ontology.graph, rag=rag, geoint=geoint, socmint=socmint)
     return Stack(bus, audit, trust, zones, routes, ingest, fusion, ontology, detector, history, cop, users, tokens, actions, receiver, app,
-                 ingest_signer, audit_signer)
+                 ingest_signer, audit_signer, rag=rag, swarm_bridge=swarm_bridge, grid_bridge=grid_bridge,
+                 geoint=geoint, socmint=socmint)

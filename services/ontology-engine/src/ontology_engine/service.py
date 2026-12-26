@@ -10,7 +10,14 @@ from kavach_shared.schemas import Entity, Event, Relationship, Topics, Track
 from .graph_store import GraphStore, InMemoryGraph
 from .resolver import EntityResolver
 
-KIND_BY_DOMAIN = {"AIR": "AIRCRAFT", "SEA": "VESSEL", "LAND": "GROUND_OBJECT"}
+KIND_BY_DOMAIN = {
+    "AIR": "AIRCRAFT",
+    "SEA": "VESSEL",
+    "LAND": "GROUND_OBJECT",
+    "ORBITAL_SATELLITE": "OrbitalAsset",
+    "BALLISTIC_MISSILE": "MissileTrack",
+    "HIGH_ALTITUDE_TELEMETRY": "HighAltitudeAsset",
+}
 
 
 class OntologyService:
@@ -39,6 +46,16 @@ class OntologyService:
         for s in t.sensors:
             self.graph.upsert_entity(Entity(entity_id="S-" + s, kind="SENSOR", label=s))
             self.graph.add_relationship(Relationship(src=eid, dst="S-" + s, type="OBSERVED_BY"))
+        # Legacy ballistic missile & satellite canonical linking
+        ls_id = t.identifiers.get("launch_site_id")
+        if ls_id:
+            ls_node_id = f"LS-{ls_id}"
+            self.graph.upsert_entity(Entity(
+                entity_id=ls_node_id, kind="LaunchSite", label=str(ls_id),
+                attrs={"domain": "LAND"}, identifiers={"launch_site_id": str(ls_id)},
+                classification=t.classification,
+            ))
+            self.graph.add_relationship(Relationship(src=eid, dst=ls_node_id, type="LAUNCHED_FROM"))
         self.bus.publish(Topics.ENTITY_UPDATED, {"entity_id": eid, "track_id": t.track_id})
 
         if t.status == "CONFIRMED" and (eid, "NEW_CONFIRMED") not in self._announced:

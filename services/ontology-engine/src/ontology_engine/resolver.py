@@ -9,7 +9,11 @@ from kavach_shared.schemas import Track
 
 from .graph_store import GraphStore
 
-HARD_IDS = ("mmsi", "icao", "imo")
+HARD_IDS = (
+    "mmsi", "icao", "imo", "drone_id", "norad_id",
+    "substation_id", "geoint_id", "socmint_id",
+    "missile_id", "launch_site_id",
+)
 
 
 class EntityResolver:

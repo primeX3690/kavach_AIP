@@ -17,7 +17,43 @@ from kavach_shared.zones import ZoneRegistry
 
 from ..auth.abac import PolicyEngine, Resource, Subject
 
-ALLOWED_KINDS = {"SENSOR_RETASK": 1, "ALERT_DISSEMINATE": 1, "REPORT_ESCALATE": 2}   # kind -> required approvals
+ALLOWED_KINDS = {
+    "SENSOR_RETASK": 1,
+    "ALERT_DISSEMINATE": 1,
+    "REPORT_ESCALATE": 2,
+    "SWARM_RECON_TASK": 1,
+    "ORBITAL_PASS_LOCK": 1,
+    "MULTI_AGENCY_ALERT": 2,
+}   # kind -> required approvals
+
+# Closed-loop automated tactical playbooks (human-in-the-loop approval required before execution)
+TACTICAL_PLAYBOOKS: Dict[str, Dict[str, Any]] = {
+    "DARK_VESSEL_RF_RESPONSE": {
+        "name": "Dark Vessel + RF Anomaly Response",
+        "trigger_events": ["AIS_DARK", "OSINT_AIS_DARK_GAP", "POSSIBLE_SPOOFING", "OSINT_GPS_SPOOF_JUMP"],
+        "steps": [
+            {"kind": "SWARM_RECON_TASK", "desc": "Task nearest SwarmOS recon drone for EO/IR visual confirmation"},
+            {"kind": "ORBITAL_PASS_LOCK", "desc": "Lock upcoming LEO SAR/Optical pass over last known position"},
+            {"kind": "MULTI_AGENCY_ALERT", "desc": "Dispatch Navy + Coast Guard + Intel alert package"},
+        ],
+    },
+    "SWARM_JAMMING_RESPONSE": {
+        "name": "Drone Link-Jamming & VIO Switch Response",
+        "trigger_events": ["DRONE_LINK_JAMMED", "SWARM_THREAT_DETECTION"],
+        "steps": [
+            {"kind": "SENSOR_RETASK", "desc": "Cue passive RF-DF array to geolocate jammer emitter"},
+            {"kind": "ALERT_DISSEMINATE", "desc": "Broadcast EW jamming warning to joint air/land desks"},
+        ],
+    },
+    "GRID_CYBER_PHYSICAL_RESPONSE": {
+        "name": "Critical Substation Anomaly Response",
+        "trigger_events": ["GRID_SUB_ALERT", "GRID_OUTAGE"],
+        "steps": [
+            {"kind": "SWARM_RECON_TASK", "desc": "Deploy local UAV inspection flight over affected substation"},
+            {"kind": "REPORT_ESCALATE", "desc": "Escalate correlated physical/cyber report to joint command"},
+        ],
+    },
+}
 
 
 class ActionError(Exception):
@@ -31,6 +67,18 @@ class ActionCenter:
         self.bus, self.policy, self.audit, self.ttl_s, self.clock = bus, policy, audit, ttl_s, clock
         self.requests: Dict[str, Dict[str, Any]] = {}
         self.corridor_monitor = CivilCorridorMonitor(corridors or ZoneRegistry())
+
+    def trigger_playbook(self, requester: Subject, playbook_id: str, target: str,
+                         justification: str, resource: Resource) -> list[str]:
+        """Instantiate all human-in-the-loop action requests for a closed-loop playbook."""
+        pb = TACTICAL_PLAYBOOKS.get(playbook_id)
+        if pb is None:
+            raise ActionError(f"unknown playbook: {playbook_id}")
+        created = []
+        for step in pb["steps"]:
+            rid = self.create(requester, step["kind"], target, f"[{playbook_id}] {step['desc']} — {justification}", resource)
+            created.append(rid)
+        return created
 
     def start(self) -> None:
         self.bus.subscribe(Topics.TRACK_UPDATED, self._on_track)

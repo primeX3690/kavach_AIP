@@ -191,12 +191,130 @@ def llama_cpp_transport(base_url: str = "http://127.0.0.1:8080", timeout: float 
     return _t
 
 
+def ollama_transport(base_url: str = "http://127.0.0.1:11434", model: str = "llama3.1:8b", timeout: float = 20.0) -> Callable[[str], str]:
+    """Transport for a LOCAL air-gapped Ollama server (`/api/generate`)."""
+    def _t(prompt: str) -> str:
+        payload = json.dumps({"model": model, "prompt": prompt, "stream": False, "options": {"temperature": 0.0}}).encode()
+        req = urllib.request.Request(base_url.rstrip("/") + "/api/generate", data=payload,
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310
+            return json.loads(r.read()).get("response", "")
+    return _t
+
+
+# Auto-Ontology inspired semantic catalog (aligned with KAVACH + Grid-OS SQL/TimescaleDB tables)
+SEMANTIC_SCHEMA_CATALOG: Dict[str, Dict[str, Any]] = {
+    "tracks": {
+        "description": "TimescaleDB hypertable storing fused multi-domain tracks (vessels, aircraft, drones, satellites).",
+        "columns": ["track_id", "entity_id", "domain", "kind", "lat", "lon", "speed_mps", "course_deg", "status", "ts"],
+        "synonyms": ["ship", "vessel", "aircraft", "drone", "track", "contact", "jahaaz", "vimaan"],
+    },
+    "events": {
+        "description": "Operational anomaly and intelligence events across AIS, ADS-B, RF-DF, GEOINT, SOCMINT, Grid-OS.",
+        "columns": ["event_id", "type", "severity", "summary", "entity_ids", "ts", "details"],
+        "synonyms": ["alert", "event", "anomaly", "dark vessel", "spoof", "loiter", "jammed"],
+    },
+    "grid_substations": {
+        "description": "Grid-OS critical power-grid substation telemetry and outage status.",
+        "columns": ["substation_id", "name", "voltage_kv", "load_pct", "frequency_hz", "status", "lat", "lon", "ts"],
+        "synonyms": ["grid", "substation", "power", "outage", "voltage", "frequency"],
+    },
+}
+
+
+class TacticalRAGEngine:
+    """Air-gapped RAG & SITREP engine querying Ontology Graph + Track History + COP.
+
+    Uses a local LLM transport (Ollama or llama.cpp) when configured and reachable,
+    with deterministic rule-based synthesis when no GPU / LLM server is present.
+    """
+
+    def __init__(self, cop: DataSource, graph=None, transport: Optional[Callable[[str], str]] = None,
+                 clock: Callable[[], float] = time.time):
+        self.cop = cop
+        self.graph = graph
+        self.transport = transport
+        self.clock = clock
+
+    def build_context(self, visible: Callable[[Dict[str, Any]], bool], since_s: float = 3600.0) -> Dict[str, Any]:
+        now = self.clock()
+        ents = [e for e in self.cop.entities() if visible(e)]
+        evs = [e for e in self.cop.events(now - since_s, None, None, 50) if visible(e)]
+        by_domain: Dict[str, int] = {}
+        for e in ents:
+            by_domain[e.get("domain", "UNKNOWN")] = by_domain.get(e.get("domain", "UNKNOWN"), 0) + 1
+        critical = [ev for ev in evs if ev.get("severity") == "CRITICAL"]
+        graph_links = 0
+        if self.graph is not None and hasattr(self.graph, "_rels"):
+            graph_links = len(self.graph._rels)
+        return {
+            "generated_at": now,
+            "total_entities": len(ents),
+            "by_domain": by_domain,
+            "total_events": len(evs),
+            "critical_events": critical[:10],
+            "top_events": evs[:15],
+            "graph_links": graph_links,
+            "semantic_tables": list(SEMANTIC_SCHEMA_CATALOG.keys()),
+        }
+
+    def generate_sitrep(self, visible: Callable[[Dict[str, Any]], bool], since_s: float = 3600.0,
+                        focus_entity_id: Optional[str] = None) -> Dict[str, Any]:
+        ctx = self.build_context(visible, since_s=since_s)
+        subgraph = None
+        if focus_entity_id and self.graph is not None and hasattr(self.graph, "k_hop_subgraph"):
+            subgraph = self.graph.k_hop_subgraph(focus_entity_id, max_hops=2)
+            ctx["focus_subgraph"] = subgraph
+
+        ts_str = time.strftime("%Y-%m-%d %H:%M:%SZ", time.gmtime(ctx["generated_at"]))
+        dom_line = ", ".join(f"{k}: {v}" for k, v in sorted(ctx["by_domain"].items())) or "none"
+        crit_lines = [f"- [{e.get('type')}] {e.get('summary')}" for e in ctx["critical_events"][:5]]
+        det_text = (
+            f"SITREP — {ts_str}\n"
+            f"Active Tracks: {ctx['total_entities']} ({dom_line})\n"
+            f"Events (last {int(since_s // 60)} min): {ctx['total_events']} total, {len(ctx['critical_events'])} CRITICAL\n"
+            f"Ontology Relationships: {ctx['graph_links']}\n"
+        )
+        if crit_lines:
+            det_text += "Critical Threats:\n" + "\n".join(crit_lines) + "\n"
+        else:
+            det_text += "Critical Threats: None active.\n"
+        if subgraph:
+            det_text += f"Entity Focus ({focus_entity_id}): {len(subgraph['nodes'])} linked node(s), {len(subgraph['edges'])} edge(s).\n"
+        det_text += "Recommended Posture: Maintain multi-INT watch; verify AIS dark gaps & drone swarm RF links via ISR retask."
+
+        source = "deterministic"
+        sitrep_text = det_text
+        if self.transport is not None:
+            prompt = (
+                "You are an air-gapped tactical C4ISR assistant. Write a concise 6-line military SITREP "
+                "using ONLY the facts in this JSON context (do not invent contacts or coordinates):\n"
+                + json.dumps(ctx, default=str)[:4000]
+            )
+            try:
+                llm_out = self.transport(prompt).strip()
+                if llm_out:
+                    sitrep_text = llm_out
+                    source = "local_llm"
+            except Exception:  # noqa: BLE001
+                pass
+        return {"ok": True, "source": source, "sitrep": sitrep_text, "context": ctx}
+
+
 # --------------------------------------------------------------------------------------------
 class QueryExecutor:
-    def __init__(self, source: DataSource, planner, zones: Optional[ZoneRegistry] = None, clock: Callable[[], float] = time.time):
+    def __init__(self, source: DataSource, planner, zones: Optional[ZoneRegistry] = None,
+                 clock: Callable[[], float] = time.time, semantic_layer=None):
         self.src, self.planner, self.zones, self.clock = source, planner, zones or ZoneRegistry(), clock
+        if semantic_layer is None:
+            try:
+                from ontology_engine.semantic_layer import SemanticOntologyLayer
+                semantic_layer = SemanticOntologyLayer()
+            except Exception:  # noqa: BLE001
+                semantic_layer = None
+        self.semantic_layer = semantic_layer
 
-    def execute(self, text: str, visible: Callable[[Dict[str, Any]], bool]) -> Dict[str, Any]:
+    def execute(self, text: str, visible: Callable[[Dict[str, Any]], bool], mode: str = "DEFENSE_MODE") -> Dict[str, Any]:
         intent = self.planner.plan(text)
         if intent is None:
             return {"ok": False, "intent": None, "summary": "Could not map the question to a supported query.",
@@ -227,8 +345,12 @@ class QueryExecutor:
                 counts[str(e.get(p["field"]))] = counts.get(str(e.get(p["field"])), 0) + 1
             rows = [{"group": k, "count": v} for k, v in sorted(counts.items())]
             summary = f"{len(ents)} entities in total, grouped by {p['field']}."
-        return {"ok": True, "intent": intent, "summary": summary, "results": rows,
-                "planner": getattr(self.planner, "last_source", "rules")}
+        out: Dict[str, Any] = {"ok": True, "intent": intent, "summary": summary, "results": rows,
+                               "planner": getattr(self.planner, "last_source", "rules")}
+        if self.semantic_layer is not None:
+            out["semantic_sql"] = self.semantic_layer.compile_intent_to_sql(intent, mode=mode)
+            out["resolved_concepts"] = [c.name for c in self.semantic_layer.resolve_concepts(text)]
+        return out
 
     def _entities(self, p: Dict[str, Any], now: float, visible) -> List[Dict[str, Any]]:
         out = []

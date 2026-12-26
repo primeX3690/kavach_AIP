@@ -72,3 +72,13 @@ class UdpLineReceiver:
 def send_udp(line: str, port: int, host: str = "127.0.0.1") -> None:
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         s.sendto((line + "\n").encode(), (host, port))
+
+
+class SwarmUdpReceiver(UdpLineReceiver):
+    """Convenience UDP receiver wired directly to MavlinkSwarmIngester."""
+
+    def __init__(self, on_detection: Callable[[Detection], None], host: str = "127.0.0.1", port: int = 0,
+                 sensor_id: str = "mavlink-swarm-1", on_jammed=None):
+        from .mavlink_swarm import MavlinkSwarmIngester
+        self.ingester = MavlinkSwarmIngester(on_detection, sensor_id=sensor_id, on_jammed=on_jammed)
+        super().__init__(self.ingester.handle_line, host=host, port=port)

@@ -12,6 +12,31 @@ from kavach_shared.schemas import CLASSIFICATIONS
 from .rbac import role_allows
 
 
+# Multi-tenant operational modes
+CIVILIAN_ALLOWED_DOMAINS = {"LAND", "HUMINT", "GRID", "SOCMINT", "CIVIL"}
+CIVILIAN_EVENT_PREFIXES = ("SOCMINT", "GRID", "CRIME", "PUBLIC_SAFETY", "GEOFENCE_BREACH", "LOITERING")
+
+
+def tenant_mode_allows_item(mode: str, item: dict) -> bool:
+    """Enforce strict DEFENSE_MODE vs CIVILIAN_SAFETY_MODE isolation."""
+    if mode != "CIVILIAN_SAFETY_MODE":
+        return True
+    # Events
+    if "severity" in item and "summary" in item:
+        etype = str(item.get("type", "")).upper()
+        return etype.startswith(CIVILIAN_EVENT_PREFIXES)
+    # Entities / tracks / graph nodes
+    domain = str(item.get("domain", "")).upper()
+    kind = str(item.get("kind", "")).upper()
+    if kind in ("MISSILETRACK", "ORBITALASSET", "LAUNCHSITE", "DRONESWARM", "UAV_DRONE", "AIRCRAFT", "VESSEL"):
+        return False
+    if "DRONE" in kind or "UAV" in kind or "MISSILE" in kind or "SATELLITE" in kind:
+        return False
+    if domain and domain not in CIVILIAN_ALLOWED_DOMAINS:
+        return False
+    return True
+
+
 @dataclass
 class Subject:
     user_id: str
@@ -20,6 +45,7 @@ class Subject:
     compartments: Set[str] = field(default_factory=set)
     units: Set[str] = field(default_factory=set)
     mfa_verified: bool = False
+    mode: str = "DEFENSE_MODE"
 
 
 @dataclass
